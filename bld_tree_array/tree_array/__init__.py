@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Tree Array (曲线种树 & 网格表面分布)",
     "author": "Antigravity",
-    "version": (2, 10, 0),
+    "version": (2, 11, 0),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar (N) > Tree Array",
     "description": "Scatter trees/plants along curves or mesh surfaces using Geometry Nodes, shared expandable PNG camera-facing card library, per-object grayscale masks with 3D brush painting, and curve-mapped scale & rotation.",
@@ -27,8 +27,9 @@ if "mesh_scatter" in locals():
     importlib.reload(card_library)
     importlib.reload(brush_paint)
     importlib.reload(mesh_scatter)
+    importlib.reload(export_bake)
 else:
-    from . import brush_paint, card_library, mesh_scatter
+    from . import brush_paint, card_library, export_bake, mesh_scatter
 
 MODIFIER_NAME = "Tree Array"
 NODE_GROUP_PREFIX = "TreeArray_GN"
@@ -1008,7 +1009,7 @@ class TREEARRAY_OT_curve_preset(Operator):
 # ---------------------------------------------------------------------------
 
 class TREEARRAY_PT_main(Panel):
-    bl_label = "Tree Array v2.10 (曲线 / 网格分布)"
+    bl_label = "Tree Array v2.11 (曲线 / 网格分布)"
     bl_idname = "TREEARRAY_PT_main"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -1055,6 +1056,8 @@ class TREEARRAY_PT_main(Panel):
             col.prop(s, "card_random_rot")
             col.prop(s, "seed")
             col.prop(s, "keep_curve")
+            layout.separator(factor=0.5)
+            layout.operator("tree_array.bake_for_export", icon='EXPORT')
         else:
             mod = mesh_scatter.get_mesh_scatter_modifier(obj)
             if mod is None:
@@ -1072,6 +1075,8 @@ class TREEARRAY_PT_main(Panel):
             if not s.uv_map_name:
                 active_uv = obj.data.uv_layers.active.name if obj.data.uv_layers.active else "自动生成"
                 col.label(text=f"留空默认使用: {active_uv}", icon='INFO')
+            layout.separator(factor=0.5)
+            layout.operator("tree_array.bake_for_export", icon='EXPORT')
 
 
 # --- Curve Sub-Panels ---
@@ -1536,6 +1541,7 @@ def register():
     card_library.register()
     brush_paint.register()
     mesh_scatter.register()
+    export_bake.register()
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Object.tree_array = PointerProperty(type=TreeArraySettings)
@@ -1546,6 +1552,7 @@ def unregister():
         del bpy.types.Object.tree_array
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+    export_bake.unregister()
     mesh_scatter.unregister()
     brush_paint.unregister()
     card_library.unregister()

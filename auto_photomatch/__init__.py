@@ -5,7 +5,7 @@ from __future__ import annotations
 bl_info = {
     "name": "Auto PhotoMatch (VP + MoGe)",
     "author": "Auto PhotoMatch",
-    "version": (1, 5, 3),
+    "version": (1, 8, 1),
     "blender": (3, 6, 0),
     "location": "3D Viewport > Sidebar (N) > PhotoMatch",
     "description": (

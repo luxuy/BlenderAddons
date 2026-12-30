@@ -670,19 +670,32 @@ def _orthonormalize_rotation_from_vps(
 
     # Identify vertical (world +Z) axis: ray most aligned with Blender camera +Y (up)
     if len(rays_bl) >= 3:
-        z_idx = int(np.argmax([abs(float(r[1])) for r in rays_bl[:3]]))
+        y_scores = [abs(float(r[1])) for r in rays_bl[:3]]
+        z_idx = int(np.argmax(y_scores))
         other_idxs = [i for i in range(3) if i != z_idx]
         d_z_raw = rays_bl[z_idx].copy()
         d_a = rays_bl[other_idxs[0]].copy()
         d_b = rays_bl[other_idxs[1]].copy()
         # For architectural photos, the two horizontal VPs (d_a, d_b) define the
-        # true ground/horizon plane far more stably than a near-infinite vertical VP
-        # (where 0.5 deg slope noise can shift the horizon line vertically by 100+ px).
+        # true ground/horizon plane far more stably than a near-infinite vertical VP.
         d_z_horiz = np.cross(d_a, d_b)
         if np.linalg.norm(d_z_horiz) > 0.25:
-            d_z = d_z_horiz / float(np.linalg.norm(d_z_horiz))
+            d_z_cand = d_z_horiz / float(np.linalg.norm(d_z_horiz))
+            if d_z_cand[1] < 0:
+                d_z_cand = -d_z_cand
         else:
-            d_z = d_z_raw
+            d_z_cand = d_z_raw
+
+        # Guard for landscape/lake photos where ALL detected VPs lie near the horizon
+        # (no strong vertical architectural lines): keep world +Z close to camera up
+        # so the ground plane stays horizontal (XY / red-green) instead of flipping vertical.
+        if abs(float(d_z_cand[1])) < 0.55:
+            if abs(float(d_z_raw[1])) >= 0.55:
+                d_z = d_z_raw
+            else:
+                d_z = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        else:
+            d_z = d_z_cand
     elif len(rays_bl) == 2:
         # Check whether either ray is close to vertical (|y| > 0.65)
         y_scores = [abs(float(r[1])) for r in rays_bl]
@@ -696,7 +709,13 @@ def _orthonormalize_rotation_from_vps(
             # Two horizontal VPs: infer vertical via cross product
             d_a = rays_bl[0].copy()
             d_b = rays_bl[1].copy()
-            d_z = np.cross(d_a, d_b)
+            d_z_horiz = np.cross(d_a, d_b)
+            if np.linalg.norm(d_z_horiz) > 0.25:
+                d_z = d_z_horiz / float(np.linalg.norm(d_z_horiz))
+            else:
+                d_z = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            if abs(float(d_z[1])) < 0.55:
+                d_z = np.array([0.0, 1.0, 0.0], dtype=np.float64)
     elif len(rays_bl) == 1:
         # Single VP fallback: assume level horizon with optical axis pointing along the VP
         d_a = rays_bl[0].copy()

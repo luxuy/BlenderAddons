@@ -243,12 +243,13 @@ def create_moge_mesh_object(
     context.collection.objects.link(obj)
 
     if camera_obj is not None:
+        obj.matrix_world = camera_obj.matrix_world.copy()
         if parent_to_camera:
-            obj.parent = camera_obj
-            obj.matrix_parent_inverse = Matrix.Identity(4)
-            obj.matrix_basis = Matrix.Identity(4)
-        else:
-            obj.matrix_world = camera_obj.matrix_world.copy()
+            # Make Mesh the parent so transforming/leveling the Mesh moves Camera with it
+            cam_mw = camera_obj.matrix_world.copy()
+            camera_obj.parent = obj
+            camera_obj.matrix_parent_inverse = obj.matrix_world.inverted()
+            camera_obj.matrix_world = cam_mw
 
     if image is not None:
         mat = _create_photo_material(f"{name}_Mat", image)
