@@ -28,8 +28,9 @@ if "mesh_scatter" in locals():
     importlib.reload(brush_paint)
     importlib.reload(mesh_scatter)
     importlib.reload(export_bake)
+    importlib.reload(presets)
 else:
-    from . import brush_paint, card_library, export_bake, mesh_scatter
+    from . import brush_paint, card_library, export_bake, mesh_scatter, presets
 
 MODIFIER_NAME = "Tree Array"
 NODE_GROUP_PREFIX = "TreeArray_GN"
@@ -1023,6 +1024,9 @@ class TREEARRAY_PT_main(Panel):
             layout.label(text="请先选中一条曲线或一个网格物体", icon='INFO')
             return
 
+        presets.draw_preset_bar(layout, context)
+        layout.separator(factor=0.5)
+
         if obj.type == 'CURVE':
             mod = get_tree_array_modifier(obj)
             if mod is None:
@@ -1542,6 +1546,7 @@ def register():
     brush_paint.register()
     mesh_scatter.register()
     export_bake.register()
+    presets.register()
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Object.tree_array = PointerProperty(type=TreeArraySettings)
@@ -1552,6 +1557,7 @@ def unregister():
         del bpy.types.Object.tree_array
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+    presets.unregister()
     export_bake.unregister()
     mesh_scatter.unregister()
     brush_paint.unregister()

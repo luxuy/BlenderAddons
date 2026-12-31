@@ -1,33 +1,95 @@
+import hashlib
 import math
 import os
 import shutil
 import bpy
 import bpy.utils.previews
-from bpy.props import StringProperty
-from bpy.types import Operator
+from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
+from bpy.types import AddonPreferences, Operator, PropertyGroup
 
 IMAGE_EXTS = (".png", ".tga", ".webp", ".jpg", ".jpeg")
 
 _preview_collection = None
-_cached_entries = []  # list of dicts: {"name": str, "rel_path": str, "abs_path": str}
-_cached_dir = None
+_cached_entries = []  # list of dicts: {"name": str, "rel_path": str, "abs_path": str, "root_dir": str}
+_cached_dirs = None
 
 
 def get_default_card_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "cards")
 
 
+def get_addon_preferences(context=None):
+    if context is None:
+        context = bpy.context
+    prefs = getattr(context, "preferences", None)
+    if prefs is None:
+        return None
+    pkg = __package__ or "tree_array"
+    addon = prefs.addons.get(pkg)
+    return addon.preferences if addon is not None else None
+
+
+def _invalidate_cache():
+    global _cached_dirs
+    _cached_dirs = None
+
+
+def _on_card_dir_changed(self, context):
+    _invalidate_cache()
+
+
+def get_card_library_dirs(context=None):
+    """Return deduplicated list of active card library root directories."""
+    if context is None:
+        context = bpy.context
+
+    raw_dirs = []
+    prefs = get_addon_preferences(context)
+    if prefs is not None:
+        for item in prefs.card_dirs:
+            if not item.enabled:
+                continue
+            p = (item.path or "").strip()
+            if p:
+                raw_dirs.append(bpy.path.abspath(p))
+        include_default = bool(prefs.include_default_card_dir)
+    else:
+        include_default = True
+
+    # Legacy compatibility: keep honoring scene.tree_array_card_dir if set in old .blend files
+    if context is not None and getattr(context, "scene", None) is not None:
+        legacy = (getattr(context.scene, "tree_array_card_dir", "") or "").strip()
+        if legacy:
+            raw_dirs.append(bpy.path.abspath(legacy))
+
+    if include_default:
+        default_dir = get_default_card_dir()
+        os.makedirs(default_dir, exist_ok=True)
+        raw_dirs.append(default_dir)
+
+    result = []
+    seen = set()
+    for d in raw_dirs:
+        norm = os.path.normpath(os.path.abspath(d))
+        key = os.path.normcase(norm)
+        if key in seen:
+            continue
+        if os.path.isdir(norm):
+            seen.add(key)
+            result.append(norm)
+
+    if not result:
+        default_dir = get_default_card_dir()
+        os.makedirs(default_dir, exist_ok=True)
+        result.append(os.path.normpath(os.path.abspath(default_dir)))
+
+    return result
+
+
 def get_card_library_dir(context=None):
-    custom = ""
-    if context is not None and context.scene is not None:
-        custom = getattr(context.scene, "tree_array_card_dir", "") or ""
-    if custom:
-        custom_abs = bpy.path.abspath(custom)
-        if os.path.isdir(custom_abs):
-            return custom_abs
-    default_dir = get_default_card_dir()
-    os.makedirs(default_dir, exist_ok=True)
-    return default_dir
+    """Return the primary card library directory (used as default import/open target)."""
+    dirs = get_card_library_dirs(context)
+    return dirs[0]
 
 
 def _ensure_preview_collection():
@@ -38,38 +100,49 @@ def _ensure_preview_collection():
 
 
 def clear_previews():
-    global _preview_collection, _cached_entries, _cached_dir
+    global _preview_collection, _cached_entries, _cached_dirs
     if _preview_collection is not None:
         bpy.utils.previews.remove(_preview_collection)
         _preview_collection = None
     _cached_entries = []
-    _cached_dir = None
+    _cached_dirs = None
 
 
 def scan_card_library(context=None, force=False):
-    """Scan the card resource folder recursively for image files."""
-    global _cached_entries, _cached_dir
-    card_dir = get_card_library_dir(context)
-    if not force and _cached_dir == card_dir and _cached_entries:
+    """Scan all configured card resource folders recursively (including all subfolders)."""
+    global _cached_entries, _cached_dirs
+    card_dirs = tuple(get_card_library_dirs(context))
+    if not force and _cached_dirs == card_dirs and _cached_entries is not None:
         return _cached_entries
 
-    os.makedirs(card_dir, exist_ok=True)
     entries = []
-    for root, dirs, files in os.walk(card_dir):
-        dirs.sort()
-        files.sort()
-        for fname in files:
-            if fname.lower().endswith(IMAGE_EXTS):
-                abs_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(abs_path, card_dir).replace("\\", "/")
-                stem = os.path.splitext(fname)[0]
-                entries.append({
-                    "name": stem,
-                    "rel_path": rel_path,
-                    "abs_path": abs_path,
-                })
+    seen_files = set()
+    for card_dir in card_dirs:
+        if not os.path.isdir(card_dir):
+            continue
+        for root, dirs, files in os.walk(card_dir):
+            dirs.sort()
+            files.sort()
+            for fname in files:
+                if fname.lower().endswith(IMAGE_EXTS):
+                    abs_path = os.path.normpath(os.path.abspath(os.path.join(root, fname)))
+                    file_key = os.path.normcase(abs_path)
+                    if file_key in seen_files:
+                        continue
+                    seen_files.add(file_key)
+                    rel_path = os.path.relpath(abs_path, card_dir).replace("\\", "/")
+                    stem = os.path.splitext(fname)[0]
+                    parent_dir = os.path.dirname(abs_path)
+                    folder_name = os.path.basename(parent_dir) or parent_dir
+                    entries.append({
+                        "name": stem,
+                        "rel_path": rel_path,
+                        "abs_path": abs_path,
+                        "root_dir": card_dir,
+                        "folder": folder_name,
+                    })
 
-    _cached_dir = card_dir
+    _cached_dirs = card_dirs
     _cached_entries = entries
 
     # Refresh preview icons (safe even in background mode)
@@ -565,10 +638,187 @@ def build_object_instance(nodes, links, tag_fn, obj, y=0):
 # Operators
 # ---------------------------------------------------------------------------
 
+def _open_folder_in_os(folder):
+    if os.name == "nt":
+        os.startfile(folder)
+    else:
+        import subprocess
+        subprocess.Popen(["xdg-open", folder])
+
+
+class TreeArrayCardDirItem(PropertyGroup):
+    path: StringProperty(
+        name="目录路径",
+        description="Folder containing PNG/image cards (scanned recursively including all subfolders)",
+        default="",
+        subtype='DIR_PATH',
+        update=_on_card_dir_changed,
+    )
+    enabled: BoolProperty(
+        name="启用",
+        description="Include this directory when scanning the card library",
+        default=True,
+        update=_on_card_dir_changed,
+    )
+
+
+class TreeArrayPreferences(AddonPreferences):
+    bl_idname = __package__ or "tree_array"
+
+    card_dirs: CollectionProperty(type=TreeArrayCardDirItem)
+    card_dirs_index: IntProperty(default=0)
+    include_default_card_dir: BoolProperty(
+        name="包含内置资源目录 (assets/cards)",
+        description="Also scan the built-in assets/cards folder alongside custom directories",
+        default=True,
+        update=_on_card_dir_changed,
+    )
+
+    def draw(self, context):
+        layout = self.layout
+        box = layout.box()
+        header = box.row(align=True)
+        header.label(text="PNG 卡片资源库目录 (支持多个目录，递归扫描全部子文件夹)", icon='IMAGE_PLANE')
+        header.operator("tree_array.refresh_card_library", text="刷新", icon='FILE_REFRESH')
+
+        box.prop(self, "include_default_card_dir")
+        if self.include_default_card_dir:
+            sub = box.row(align=True)
+            sub.label(text=f"内置目录: {get_default_card_dir()}", icon='LOCKED')
+            op_open = sub.operator("tree_array.open_card_dir_item", text="", icon='FILE_FOLDER')
+            op_open.directory = get_default_card_dir()
+
+        box.separator(factor=0.5)
+        for i, item in enumerate(self.card_dirs):
+            row = box.row(align=True)
+            row.prop(item, "enabled", text="")
+            row.prop(item, "path", text="")
+            op_open = row.operator("tree_array.open_card_dir_item", text="", icon='FILE_FOLDER')
+            op_open.directory = item.path
+            op_rm = row.operator("tree_array.remove_card_dir", text="", icon='X')
+            op_rm.index = i
+
+        btn_row = box.row(align=True)
+        btn_row.operator("tree_array.add_card_dir", text="添加目录", icon='ADD')
+
+        active_dirs = get_card_library_dirs(context)
+        entries = scan_card_library(context)
+        box.label(
+            text=f"当前生效目录: {len(active_dirs)} 个 · 已扫描图片: {len(entries)} 张 (含全部子文件夹)",
+            icon='INFO',
+        )
+
+
+class TREEARRAY_OT_add_card_dir(Operator):
+    bl_idname = "tree_array.add_card_dir"
+    bl_label = "添加卡片资源目录"
+    bl_description = "Add a custom folder to scan recursively (including all subfolders) for PNG cards"
+
+    directory: StringProperty(subtype='DIR_PATH')
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        prefs = get_addon_preferences(context)
+        if prefs is None:
+            self.report({'WARNING'}, "无法读取插件设置")
+            return {'CANCELLED'}
+        path = (self.directory or "").strip()
+        if not path:
+            item = prefs.card_dirs.add()
+            item.enabled = True
+            prefs.card_dirs_index = len(prefs.card_dirs) - 1
+            return {'FINISHED'}
+
+        norm_new = os.path.normcase(os.path.normpath(os.path.abspath(bpy.path.abspath(path))))
+        for existing in prefs.card_dirs:
+            ep = (existing.path or "").strip()
+            if ep:
+                norm_old = os.path.normcase(os.path.normpath(os.path.abspath(bpy.path.abspath(ep))))
+                if norm_old == norm_new:
+                    existing.enabled = True
+                    _invalidate_cache()
+                    scan_card_library(context, force=True)
+                    self.report({'INFO'}, "该目录已存在，已确保启用")
+                    return {'FINISHED'}
+
+        item = prefs.card_dirs.add()
+        item.path = path
+        item.enabled = True
+        prefs.card_dirs_index = len(prefs.card_dirs) - 1
+        _invalidate_cache()
+        entries = scan_card_library(context, force=True)
+        self.report({'INFO'}, f"已添加目录，当前共扫描 {len(entries)} 张图片")
+        return {'FINISHED'}
+
+
+class TREEARRAY_OT_remove_card_dir(Operator):
+    bl_idname = "tree_array.remove_card_dir"
+    bl_label = "移除卡片资源目录"
+    bl_description = "Remove this directory from Tree Array card library preferences"
+
+    index: IntProperty(default=-1)
+
+    def execute(self, context):
+        prefs = get_addon_preferences(context)
+        if prefs is None:
+            return {'CANCELLED'}
+        if 0 <= self.index < len(prefs.card_dirs):
+            prefs.card_dirs.remove(self.index)
+            prefs.card_dirs_index = max(0, min(prefs.card_dirs_index, len(prefs.card_dirs) - 1))
+            _invalidate_cache()
+            scan_card_library(context, force=True)
+        return {'FINISHED'}
+
+
+class TREEARRAY_OT_open_card_dir_item(Operator):
+    bl_idname = "tree_array.open_card_dir_item"
+    bl_label = "打开目录"
+    bl_description = "Open this card library directory in the file explorer"
+
+    directory: StringProperty(subtype='DIR_PATH')
+
+    def execute(self, context):
+        raw = (self.directory or "").strip()
+        if not raw:
+            self.report({'WARNING'}, "目录路径为空")
+            return {'CANCELLED'}
+        folder = os.path.normpath(bpy.path.abspath(raw))
+        if not os.path.isdir(folder):
+            self.report({'WARNING'}, f"目录不存在: {folder}")
+            return {'CANCELLED'}
+        try:
+            _open_folder_in_os(folder)
+        except Exception as exc:
+            self.report({'WARNING'}, f"无法打开文件夹: {exc}")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class TREEARRAY_OT_open_preferences(Operator):
+    bl_idname = "tree_array.open_preferences"
+    bl_label = "管理资源目录 (插件设置)"
+    bl_description = "Open Tree Array add-on preferences to manage multiple card library directories"
+
+    def execute(self, context):
+        bpy.ops.screen.userpref_show('INVOKE_DEFAULT')
+        context.preferences.active_section = 'ADDONS'
+        pkg = __package__ or "tree_array"
+        addon = context.preferences.addons.get(pkg)
+        if addon is not None:
+            try:
+                bpy.ops.preferences.addon_show(module=pkg)
+            except Exception:
+                pass
+        return {'FINISHED'}
+
+
 class TREEARRAY_OT_refresh_card_library(Operator):
     bl_idname = "tree_array.refresh_card_library"
     bl_label = "刷新资源库"
-    bl_description = "Rescan the shared PNG card resource folder"
+    bl_description = "Rescan all configured PNG card resource folders (including subfolders)"
 
     def execute(self, context):
         entries = scan_card_library(context, force=True)
@@ -579,17 +829,13 @@ class TREEARRAY_OT_refresh_card_library(Operator):
 class TREEARRAY_OT_open_card_folder(Operator):
     bl_idname = "tree_array.open_card_folder"
     bl_label = "打开资源文件夹"
-    bl_description = "Open the shared PNG card resource folder in the file explorer"
+    bl_description = "Open the primary shared PNG card resource folder in the file explorer"
 
     def execute(self, context):
         folder = get_card_library_dir(context)
         os.makedirs(folder, exist_ok=True)
         try:
-            if os.name == "nt":
-                os.startfile(folder)
-            else:
-                import subprocess
-                subprocess.Popen(["xdg-open", folder])
+            _open_folder_in_os(folder)
         except Exception as exc:
             self.report({'WARNING'}, f"无法打开文件夹: {exc}")
             return {'CANCELLED'}
@@ -665,43 +911,73 @@ class TREEARRAY_OT_add_card_from_library(Operator):
 
 def draw_card_library_section(layout, context):
     """Draw the shared expandable PNG card library panel contents."""
-    scene = context.scene
+    active_dirs = get_card_library_dirs(context)
+    entries = scan_card_library(context)
+
     col = layout.column(align=True)
     row = col.row(align=True)
-    row.prop(scene, "tree_array_card_dir", text="自定义目录")
+    row.label(text=f"目录: {len(active_dirs)} 个 · {len(entries)} 张", icon='IMAGE_PLANE')
+    row.operator("tree_array.open_preferences", text="", icon='PREFERENCES')
     row.operator("tree_array.refresh_card_library", text="", icon='FILE_REFRESH')
     row.operator("tree_array.open_card_folder", text="", icon='FILE_FOLDER')
 
     col.operator("tree_array.import_card_to_library", icon='IMPORT')
 
-    entries = scan_card_library(context)
     if not entries:
         box = layout.box()
         box.label(text="资源文件夹暂无 PNG 图片", icon='INFO')
-        box.label(text="点击“导入 PNG”或打开文件夹添加植物/树")
+        box.label(text="点击齿轮图标添加目录（含子文件夹）")
         return
 
-    grid = layout.grid_flow(row_major=True, columns=3, even_columns=True, even_rows=False, align=True)
+    # Group cards by their innermost subfolder name and render each as a collapsible section
+    groups = {}
     for e in entries:
-        cell = grid.box()
-        col = cell.column(align=True)
-        icon_id = get_preview_icon_id(e["abs_path"])
-        if icon_id:
-            col.template_icon(icon_value=icon_id, scale=4.0)
-        else:
-            col.label(text="", icon='IMAGE_PLANE')
-        label = e["name"]
-        if len(label) > 10:
-            label = label[:9] + "…"
-        op = col.operator(
-            "tree_array.add_card_from_library",
-            text=label,
-            icon='ADD',
+        folder_name = e.get("folder") or os.path.basename(os.path.dirname(e["abs_path"])) or "未分类"
+        groups.setdefault(folder_name, []).append(e)
+
+    def _draw_group_grid(target_layout, group_entries):
+        grid = target_layout.grid_flow(
+            row_major=True, columns=3, even_columns=True, even_rows=False, align=True
         )
-        op.filepath = e["abs_path"]
+        for e in group_entries:
+            cell = grid.box()
+            cell_col = cell.column(align=True)
+            icon_id = get_preview_icon_id(e["abs_path"])
+            if icon_id:
+                cell_col.template_icon(icon_value=icon_id, scale=4.0)
+            else:
+                cell_col.label(text="", icon='IMAGE_PLANE')
+            label = e["name"]
+            if len(label) > 10:
+                label = label[:9] + "…"
+            op = cell_col.operator(
+                "tree_array.add_card_from_library",
+                text=label,
+                icon='ADD',
+            )
+            op.filepath = e["abs_path"]
+
+    for folder_name in sorted(groups.keys(), key=lambda s: s.lower()):
+        group_entries = groups[folder_name]
+        if hasattr(layout, "panel"):
+            panel_key = hashlib.md5(folder_name.encode("utf-8")).hexdigest()[:10]
+            header, body = layout.panel(f"ta_card_grp_{panel_key}", default_closed=True)
+            header.label(text=f"{folder_name} ({len(group_entries)})", icon='FILE_FOLDER')
+            if body is not None:
+                _draw_group_grid(body, group_entries)
+        else:
+            box = layout.box()
+            box.label(text=f"{folder_name} ({len(group_entries)})", icon='FILE_FOLDER')
+            _draw_group_grid(box, group_entries)
 
 
 CLASSES = (
+    TreeArrayCardDirItem,
+    TreeArrayPreferences,
+    TREEARRAY_OT_add_card_dir,
+    TREEARRAY_OT_remove_card_dir,
+    TREEARRAY_OT_open_card_dir_item,
+    TREEARRAY_OT_open_preferences,
     TREEARRAY_OT_refresh_card_library,
     TREEARRAY_OT_open_card_folder,
     TREEARRAY_OT_import_card_to_library,
